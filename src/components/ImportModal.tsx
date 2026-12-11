@@ -185,15 +185,26 @@ export function ImportModal({ accounts, baseCurrency, onClose, onImport, onCreat
       }
       const s = String(raw ?? '').trim();
       if (!s) return null;
-      // Try native parse first (ISO, etc.)
+      // numeric string that might be an Excel serial
+      if (/^\d{5}(\.\d+)?$/.test(s)) {
+        const n = Number(s);
+        const d = new Date(Math.round((n - 25569) * 86400 * 1000));
+        if (!isNaN(d.getTime()) && d.getFullYear() > 1900 && d.getFullYear() < 2200) return d.toISOString().slice(0, 10);
+      }
+      // Try native parse first (ISO, RFC, etc.)
       let d = new Date(s);
-      if (!isNaN(d.getTime())) return d.toISOString().slice(0, 10);
-      // Try DD/MM/YYYY or MM/DD/YYYY or DD-MM-YYYY
-      const m = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})(?:\s+.*)?$/);
+      if (!isNaN(d.getTime()) && d.getFullYear() > 1900 && d.getFullYear() < 2200) return d.toISOString().slice(0, 10);
+      // strip ordinal suffixes / commas and retry native parse (e.g. "Dec 12, 2025", "12th Dec 2025")
+      const cleaned = s.replace(/(\d+)(st|nd|rd|th)/gi, '$1').replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
+      if (cleaned !== s) {
+        const d2 = new Date(cleaned);
+        if (!isNaN(d2.getTime()) && d2.getFullYear() > 1900 && d2.getFullYear() < 2200) return d2.toISOString().slice(0, 10);
+      }
+      // Try DD/MM/YYYY or MM/DD/YYYY or DD-MM-YYYY (also with time part)
+      const m = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})(?:[ T].*)?$/);
       if (m) {
         let a = parseInt(m[1], 10), b = parseInt(m[2], 10), y = parseInt(m[3], 10);
-        if (y < 100) y += 2000;
-        // prefer DD/MM/YYYY when ambiguous unless day > 12
+        if (y < 100) y += y >= 70 ? 1900 : 2000;
         let day = a, month = b;
         if (a > 12 && b <= 12) { day = a; month = b; }
         else if (b > 12 && a <= 12) { day = b; month = a; } // MM/DD/YYYY
@@ -202,9 +213,31 @@ export function ImportModal({ accounts, baseCurrency, onClose, onImport, onCreat
         const dd = new Date(iso + 'T00:00:00Z');
         if (!isNaN(dd.getTime())) return iso;
       }
+      // Try YYYY/MM/DD or YYYY-MM-DD
+      const mY = s.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})(?:[ T].*)?$/);
+      if (mY) {
+        const y = parseInt(mY[1],10), month = parseInt(mY[2],10), day = parseInt(mY[3],10);
+        const iso = `${y}-${String(month).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
+        const dd = new Date(iso + 'T00:00:00Z');
+        if (!isNaN(dd.getTime())) return iso;
+      }
       // Try YYYYMMDD
       const m2 = s.match(/^(\d{4})(\d{2})(\d{2})$/);
       if (m2) return `${m2[1]}-${m2[2]}-${m2[3]}`;
+      // Try "DD Mon YYYY" / "DD Month YYYY"
+      const m3 = cleaned.match(/^(\d{1,2})[\s\-\/]+([A-Za-z]{3,9})[\s\-\/]+(\d{2,4})$/);
+      if (m3) {
+        const day = parseInt(m3[1],10); const mon = m3[2]; let y = parseInt(m3[3],10); if (y < 100) y += y >= 70 ? 1900 : 2000;
+        const d3 = new Date(`${day} ${mon} ${y}`);
+        if (!isNaN(d3.getTime())) return d3.toISOString().slice(0,10);
+      }
+      // Try "Mon DD YYYY"
+      const m4 = cleaned.match(/^([A-Za-z]{3,9})[\s\-\/]+(\d{1,2})[\s\-\/]+(\d{2,4})$/);
+      if (m4) {
+        const mon = m4[1]; const day = parseInt(m4[2],10); let y = parseInt(m4[3],10); if (y < 100) y += y >= 70 ? 1900 : 2000;
+        const d4 = new Date(`${day} ${mon} ${y}`);
+        if (!isNaN(d4.getTime())) return d4.toISOString().slice(0,10);
+      }
       return null;
     };
 
@@ -278,7 +311,10 @@ export function ImportModal({ accounts, baseCurrency, onClose, onImport, onCreat
       if (badDate) reasons.push(`${badDate} row(s) had an unrecognized date`);
       if (badAmount) reasons.push(`${badAmount} row(s) had an unrecognized amount`);
       const hint = reasons.length ? ` (${reasons.join('; ')}).` : '.';
-      setError(`No valid rows found${hint} Check your column mapping and make sure Date/Amount columns contain values.`);
+      const sample = rows[0] || {};
+      const sampleDate = map.date ? String(sample[map.date] ?? '') : '(not mapped)';
+      const sampleAmt = map.amount ? String(sample[map.amount] ?? '') : '(not mapped)';
+      setError(`No valid rows found${hint} Check your column mapping and make sure Date/Amount columns contain values. Sample (row 1): Date="${sampleDate}", Amount="${sampleAmt}".`);
       return;
     }
     try {
