@@ -21,6 +21,7 @@ export function ImportModal({ accounts, baseCurrency, onClose, onImport, onCreat
   const [headers, setHeaders] = useState<string[]>([]);
   const [rows, setRows] = useState<any[]>([]);
   const [map, setMap] = useState<Record<string, string>>({});
+  const [debug, setDebug] = useState<string>('');
   const [accountId, setAccountId] = useState('');
   const resolvedAccountId = accountId || accounts.find(a => !a.isArchived)?.id || accounts[0]?.id || '';
   const [status, setStatus] = useState<string>('');
@@ -30,7 +31,7 @@ export function ImportModal({ accounts, baseCurrency, onClose, onImport, onCreat
   const [newAccountCurrency, setNewAccountCurrency] = useState(baseCurrency || 'USD');
   const [creatingAccount, setCreatingAccount] = useState(false);
 
-  const normalizeHeader = (s: any) => String(s ?? '').toLowerCase().trim();
+  const normalizeHeader = (s: any) => String(s ?? '').replace(/^\uFEFF/, '').toLowerCase().trim();
 
   const findColumn = (cands: string[], hs: string[]): string => {
     const lower = hs.map(h => normalizeHeader(h));
@@ -68,18 +69,29 @@ export function ImportModal({ accounts, baseCurrency, onClose, onImport, onCreat
               resolve();
               return;
             }
-            const rawHeaders = json[0] as any[];
-            const hs = rawHeaders.map((h: any) => String(h ?? '').trim()).filter(Boolean);
+            const rawHeaders = (json[0] as any[]).map((h: any) => String(h ?? '').trim());
+            const hs = rawHeaders.filter((h: string) => h.length > 0);
             setHeaders(hs);
-            setRows(json.slice(1));
+            const objRows = (json.slice(1) as any[]).map((row: any) => {
+              const arr = Array.isArray(row) ? row : rawHeaders.map((h: string) => (row as any)?.[h]);
+              const o: any = {};
+              rawHeaders.forEach((h: string, i: number) => {
+                if (!h) return;
+                o[h] = arr?.[i] ?? '';
+              });
+              return o;
+            }).filter((o: any) => Object.values(o).some(v => v !== '' && v !== null && v !== undefined));
+            setRows(objRows);
             const find = (...cands: string[]) => findColumn(cands, hs);
-            setMap({
+            const nextMap = {
               date: find('date', 'transaction date', 'posted date', 'trans date', 'timestamp'),
               description: find('description', 'memo', 'name', 'payee', 'details', 'narration'),
               amount: find('amount', 'value', 'total', 'sum', 'transaction amount'),
               category: find('category', 'type', 'account', 'class'),
               type: find('transaction type', 'debit/credit', 'dr/cr', 'kind'),
-            });
+            };
+            setMap(nextMap);
+            setDebug(`Detected ${objRows.length} row(s), ${hs.length} column(s).`);
             resolve();
           } catch (e: any) {
             setError('Failed to read Excel file. Make sure it is a valid .xlsx or .xls file.');
@@ -98,17 +110,29 @@ export function ImportModal({ accounts, baseCurrency, onClose, onImport, onCreat
             header: true,
             skipEmptyLines: true,
             complete: (res: any) => {
-              const hs = ((res.meta.fields || []) as string[]).filter(Boolean);
+              const hs = ((res.meta.fields || []) as string[]).map(h => String(h).replace(/^\uFEFF/, '').trim()).filter(Boolean);
               setHeaders(hs);
-              setRows(res.data as any[]);
+              // normalize row keys to match trimmed headers (handles BOM/whitespace)
+              const raw = (res.data as any[]) || [];
+              const normalized = raw.map((r: any) => {
+                const o: any = {};
+                for (const k of Object.keys(r || {})) {
+                  const nk = String(k).replace(/^\uFEFF/, '').trim();
+                  o[nk] = r[k];
+                }
+                return o;
+              }).filter((o: any) => Object.values(o).some(v => String(v ?? '').trim() !== ''));
+              setRows(normalized);
               const find = (...cands: string[]) => findColumn(cands, hs);
-              setMap({
+              const nextMap = {
                 date: find('date', 'transaction date', 'posted date', 'trans date', 'timestamp'),
                 description: find('description', 'memo', 'name', 'payee', 'details', 'narration'),
                 amount: find('amount', 'value', 'total', 'sum', 'transaction amount'),
                 category: find('category', 'type', 'account', 'class'),
                 type: find('transaction type', 'debit/credit', 'dr/cr', 'kind'),
-              });
+              };
+              setMap(nextMap);
+              setDebug(`Detected ${normalized.length} row(s), ${hs.length} column(s).`);
               resolve();
             },
             error: (err: any) => {
@@ -151,53 +175,110 @@ export function ImportModal({ accounts, baseCurrency, onClose, onImport, onCreat
       setError('Target account not found.');
       return;
     }
+
+    const parseDate = (raw: any): string | null => {
+      if (raw instanceof Date && !isNaN(raw.getTime())) return raw.toISOString().slice(0, 10);
+      if (typeof raw === 'number' && isFinite(raw)) {
+        // Excel serial date (days since 1899-12-30)
+        const d = new Date(Math.round((raw - 25569) * 86400 * 1000));
+        if (!isNaN(d.getTime()) && d.getFullYear() > 1900 && d.getFullYear() < 2200) return d.toISOString().slice(0, 10);
+      }
+      const s = String(raw ?? '').trim();
+      if (!s) return null;
+      // Try native parse first (ISO, etc.)
+      let d = new Date(s);
+      if (!isNaN(d.getTime())) return d.toISOString().slice(0, 10);
+      // Try DD/MM/YYYY or MM/DD/YYYY or DD-MM-YYYY
+      const m = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})(?:\s+.*)?$/);
+      if (m) {
+        let a = parseInt(m[1], 10), b = parseInt(m[2], 10), y = parseInt(m[3], 10);
+        if (y < 100) y += 2000;
+        // prefer DD/MM/YYYY when ambiguous unless day > 12
+        let day = a, month = b;
+        if (a > 12 && b <= 12) { day = a; month = b; }
+        else if (b > 12 && a <= 12) { day = b; month = a; } // MM/DD/YYYY
+        else { day = a; month = b; } // default DD/MM/YYYY
+        const iso = `${y}-${String(month).padStart(2,'0')}-${String(day).padStart(2,'0')}`;
+        const dd = new Date(iso + 'T00:00:00Z');
+        if (!isNaN(dd.getTime())) return iso;
+      }
+      // Try YYYYMMDD
+      const m2 = s.match(/^(\d{4})(\d{2})(\d{2})$/);
+      if (m2) return `${m2[1]}-${m2[2]}-${m2[3]}`;
+      return null;
+    };
+
+    const parseAmount = (raw: any): number | null => {
+      if (typeof raw === 'number') return isFinite(raw) ? raw : null;
+      let s = String(raw ?? '').trim();
+      if (!s) return null;
+      let negative = false;
+      if (/^\(.*\)$/.test(s)) { negative = true; s = s.slice(1, -1); }
+      if (s.endsWith('-')) { negative = true; s = s.slice(0, -1); }
+      if (s.startsWith('-')) { negative = true; s = s.slice(1); }
+      if (s.startsWith('+')) s = s.slice(1);
+      // remove currency symbols/letters/spaces but keep digits, separators, dot, comma
+      s = s.replace(/[^0-9.,]/g, '');
+      if (!s) return null;
+      const hasDot = s.includes('.');
+      const hasComma = s.includes(',');
+      if (hasDot && hasComma) {
+        // last separator is decimal
+        if (s.lastIndexOf(',') > s.lastIndexOf('.')) { s = s.replace(/\./g, '').replace(',', '.'); }
+        else { s = s.replace(/,/g, ''); }
+      } else if (hasComma) {
+        // could be 1,234 (thousands) or 12,34 (decimal)
+        const parts = s.split(',');
+        if (parts.length === 2 && parts[1].length > 0 && parts[1].length <= 2) s = s.replace(',', '.');
+        else s = s.replace(/,/g, '');
+      } else if (hasDot) {
+        const parts = s.split('.');
+        if (parts.length > 2) s = s.replace(/\./g, ''); // multiple dots = thousands
+        // else single dot = decimal
+      }
+      const n = parseFloat(s);
+      if (isNaN(n)) return null;
+      return negative ? -Math.abs(n) : n;
+    };
+
     const out: Omit<Transaction, 'id' | 'createdAt'>[] = [];
     let skipped = 0;
+    let badDate = 0;
+    let badAmount = 0;
     for (const r of rows) {
       const rawDate = r[map.date];
       const rawAmt = r[map.amount];
-      if (!rawDate || rawAmt === undefined || rawAmt === '' || rawAmt === null) {
-        skipped++;
-        continue;
+      if ((rawDate === undefined || rawDate === '' || rawDate === null) && (rawAmt === undefined || rawAmt === '' || rawAmt === null)) {
+        continue; // empty row
       }
-      const d = new Date(rawDate);
-      if (isNaN(d.getTime())) {
-        // Excel may return a Date object already
-        if (rawDate instanceof Date && !isNaN(rawDate.getTime())) {
-          // use as-is
-        } else {
-          skipped++;
-          continue;
-        }
-      }
-      const date = rawDate instanceof Date ? rawDate.toISOString().slice(0, 10) : d.toISOString().slice(0, 10);
-      const rawAmtStr = String(rawAmt).trim();
-      const negative = /^\(.*\)$/.test(rawAmtStr) || rawAmtStr.endsWith('-') || rawAmtStr.startsWith('-');
-      let amt = parseFloat(rawAmtStr.replace(/[,$()\s]/g, '').replace(/-$/, ''));
-      if (negative && amt > 0) amt = -amt;
-      if (isNaN(amt)) {
-        skipped++;
-        continue;
-      }
-      let type: TxType = amt < 0 ? 'expense' : 'income';
+      const date = parseDate(rawDate);
+      if (!date) { skipped++; badDate++; continue; }
+      const parsedAmt = parseAmount(rawAmt);
+      if (parsedAmt === null) { skipped++; badAmount++; continue; }
+      let type: TxType = parsedAmt < 0 ? 'expense' : 'income';
       if (map.type && r[map.type]) {
-        const v = String(r[map.type]).toLowerCase();
-        if (v.includes('debit') || v.includes('expense') || v.includes('dr')) type = 'expense';
-        else if (v.includes('credit') || v.includes('income') || v.includes('cr')) type = 'income';
+        const v = String(r[map.type]).toLowerCase().trim();
+        if (/(debit|expense|dr|withdrawal|debit card|payment)/.test(v)) type = 'expense';
+        else if (/(credit|income|cr|deposit|refund)/.test(v)) type = 'income';
       }
-      amt = Math.abs(amt);
+      const amt = Math.abs(parsedAmt);
+      if (amt === 0) { skipped++; continue; }
       out.push({
         date,
-        description: String(r[map.description] || 'Imported transaction'),
+        description: String(r[map.description] ?? 'Imported transaction').trim() || 'Imported transaction',
         amount: amt,
         currency: acc.currency,
         accountId: targetAccountId,
-        category: String(r[map.category] || 'Other'),
+        category: String(r[map.category] ?? 'Other').trim() || 'Other',
         type,
       });
     }
     if (out.length === 0) {
-      setError('No valid rows found. Check your column mapping.');
+      const reasons = [];
+      if (badDate) reasons.push(`${badDate} row(s) had an unrecognized date`);
+      if (badAmount) reasons.push(`${badAmount} row(s) had an unrecognized amount`);
+      const hint = reasons.length ? ` (${reasons.join('; ')}).` : '.';
+      setError(`No valid rows found${hint} Check your column mapping and make sure Date/Amount columns contain values.`);
       return;
     }
     try {
@@ -287,6 +368,7 @@ export function ImportModal({ accounts, baseCurrency, onClose, onImport, onCreat
             {field('Category column', 'category')}
           </div>
           <div className="field-hint">Date and Amount are required. If your headers differ, pick them from the dropdowns above.</div>
+          {debug && <div className="field-hint" style={{ marginTop: 6 }}>{debug} {headers.length ? `Columns: ${headers.slice(0,8).join(', ')}${headers.length>8?'…':''}` : ''}</div>}
         </>
       )}
       {error && <Notice type="error">{error}</Notice>}
