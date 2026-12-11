@@ -8,7 +8,7 @@ import { ImportModal } from '../components/ImportModal';
 import { TransactionModal } from '../components/TransactionModal';
 
 export function TransactionsPage() {
-  const { transactions, accounts, members, settings, addTransaction, updateTransaction, deleteTransaction, importTransactions } = useStore();
+  const { transactions, accounts, members, settings, addTransaction, updateTransaction, deleteTransaction, importTransactions, addAccount } = useStore();
   const baseCurrency = settings?.baseCurrency || 'USD';
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Transaction | null>(null);
@@ -126,7 +126,7 @@ export function TransactionsPage() {
       </div>
 
       {open && <TransactionModal initial={editing} accounts={accounts} members={members} categories={Array.from(new Set([...DEFAULT_CATEGORIES, ...transactions.map(t => t.category)])).sort()} baseCurrency={baseCurrency} onClose={() => { setOpen(false); setEditing(null); }} onSave={onSave} />}
-      {importOpen && <ImportModal accounts={accounts} onClose={() => setImportOpen(false)} onImport={importTransactions} />}
+      {importOpen && <ImportModal accounts={accounts} baseCurrency={baseCurrency} onClose={() => setImportOpen(false)} onImport={importTransactions} onCreateAccount={async (data) => { await addAccount(data); }} />}
     </div>
   );
 }

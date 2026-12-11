@@ -4,16 +4,19 @@ const Papa: any = (PapaNS as any).default || PapaNS;
 import * as XLSX from 'xlsx';
 import { Modal, Field, Notice } from './ui';
 import type { Account, Transaction, TxType } from '../types';
+import { CURRENCIES } from '../types';
 
 interface Props {
   accounts: Account[];
+  baseCurrency: string;
   onClose: () => void;
   onImport: (rows: Omit<Transaction, 'id' | 'createdAt'>[]) => Promise<{ added: number }>;
+  onCreateAccount: (data: { name: string; kind: 'budget'; currency: string; openingBalance: number; isArchived: boolean }) => Promise<void>;
 }
 
 const ACCEPT = '.csv,.xlsx,.xls,text/csv,.application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.application/vnd.ms-excel';
 
-export function ImportModal({ accounts, onClose, onImport }: Props) {
+export function ImportModal({ accounts, baseCurrency, onClose, onImport, onCreateAccount }: Props) {
   const [file, setFile] = useState<File | null>(null);
   const [headers, setHeaders] = useState<string[]>([]);
   const [rows, setRows] = useState<any[]>([]);
@@ -22,6 +25,10 @@ export function ImportModal({ accounts, onClose, onImport }: Props) {
   const resolvedAccountId = accountId || accounts.find(a => !a.isArchived)?.id || accounts[0]?.id || '';
   const [status, setStatus] = useState<string>('');
   const [error, setError] = useState<string>('');
+  const [showNewAccount, setShowNewAccount] = useState(false);
+  const [newAccountName, setNewAccountName] = useState('');
+  const [newAccountCurrency, setNewAccountCurrency] = useState(baseCurrency || 'USD');
+  const [creatingAccount, setCreatingAccount] = useState(false);
 
   const normalizeHeader = (s: any) => String(s ?? '').toLowerCase().trim();
 
@@ -220,16 +227,56 @@ export function ImportModal({ accounts, onClose, onImport }: Props) {
         <div className="field-hint">Supports .csv, .xlsx, .xls. In Excel: File → Save As → CSV (Comma delimited).</div>
       </Field>
       {!hasAccounts && (
-        <div style={{ padding: '8px 0', color: '#c94a4a', fontSize: 13, fontWeight: 600 }}>
-          No accounts found. Create a budget account first, then import.
-        </div>
+        <Notice type="warn">
+          <div style={{ fontWeight: 700, marginBottom: 4 }}>A budget account is required before importing</div>
+          <div>Imported transactions need to be saved into an account (e.g. Cash, Checking, Wallet). This is not a login. Create one below and you can import immediately.</div>
+        </Notice>
       )}
       <Field label="Import into account *" required>
-        <select className="select" value={resolvedAccountId} onChange={e => setAccountId(e.target.value)}>
-          <option value="">Select account</option>
+        <select className="select" value={resolvedAccountId} onChange={e => setAccountId(e.target.value)} disabled={!hasAccounts}>
+          <option value="">{hasAccounts ? 'Select account' : 'No accounts yet'}</option>
           {accounts.filter(a => !a.isArchived).map(a => <option key={a.id} value={a.id}>{a.name} ({a.currency})</option>)}
         </select>
+        <div className="field-hint">This is where the imported rows will be stored (a budget account, not a login).</div>
       </Field>
+      {!hasAccounts && (
+        <div style={{ border: '1px solid #e6e8ee', borderRadius: 10, padding: 12, marginBottom: 12, background: '#fbfbfc' }}>
+          {!showNewAccount ? (
+            <button type="button" className="btn btn-secondary" onClick={() => setShowNewAccount(true)}>+ Create account now</button>
+          ) : (
+            <div>
+              <p style={{ fontSize: 13, fontWeight: 700, margin: '0 0 10px', color: '#2f3a37' }}>Quick-create budget account</p>
+              <div className="form-row">
+                <Field label="Account name">
+                  <input className="input" value={newAccountName} onChange={e => setNewAccountName(e.target.value)} placeholder="e.g. Main Checking" />
+                </Field>
+                <Field label="Currency">
+                  <select className="select" value={newAccountCurrency} onChange={e => setNewAccountCurrency(e.target.value)}>
+                    {CURRENCIES.map(c => <option key={c.code} value={c.code}>{c.code} — {c.name}</option>)}
+                  </select>
+                </Field>
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button type="button" className="btn btn-primary btn-sm" disabled={creatingAccount || !newAccountName.trim()} onClick={async () => {
+                  setCreatingAccount(true);
+                  setError('');
+                  try {
+                    await onCreateAccount({ name: newAccountName.trim(), kind: 'budget', currency: newAccountCurrency, openingBalance: 0, isArchived: false });
+                    setStatus('Account created. You can now import your file.');
+                    setShowNewAccount(false);
+                    setNewAccountName('');
+                  } catch (e: any) {
+                    setError('Could not create account: ' + (e?.message || 'Unknown error'));
+                  } finally {
+                    setCreatingAccount(false);
+                  }
+                }}>{creatingAccount ? 'Creating…' : 'Create account'}</button>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowNewAccount(false)}>Cancel</button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
       {headers.length > 0 && (
         <>
           <p style={{ fontSize: 13, fontWeight: 700, color: '#3e4652', margin: '8px 0 10px' }}>Column mapping</p>

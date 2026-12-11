@@ -49,9 +49,10 @@ export function Field({ label, hint, required, children }: { label: string; hint
   );
 }
 
-export function Notice({ children, type = 'info' }: { children: ReactNode; type?: 'info' | 'error' | 'success' }) {
+export function Notice({ children, type = 'info' }: { children: ReactNode; type?: 'info' | 'error' | 'success' | 'warn' }) {
   const styles: Record<string, CSSProperties> = {
     info: { background: '#f3f7f6', borderColor: '#dbe8e4', color: '#3a5a52' },
+    warn: { background: '#fff8e8', borderColor: '#f2e3a8', color: '#7a5a12' },
     error: { background: '#fdeaea', borderColor: '#f2d6d6', color: '#a33' },
     success: { background: '#eaf6f1', borderColor: '#cfe5db', color: '#24574d' },
   };
